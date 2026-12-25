@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PDF question answering</title>
+  <meta name="description" content="Ask a PDF a question and see the answer highlighted on the page it came from.">
+  <meta name="theme-color" content="#dfe4eb">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-view="ask">
+  <section class="desk" id="desk" aria-label="The document">
+    <div class="bar" id="desk-bar" hidden>
+      <p id="file-name"></p>
+      <div class="zoom">
+        <button id="smaller" aria-label="Make the page smaller">−</button>
+        <button id="bigger" aria-label="Make the page bigger">+</button>
+      </div>
+      <button id="change">Open another PDF</button>
+    </div>
+
+    <div class="drop" id="drop">
+      <div>
+        <h1>Ask a PDF a question</h1>
+        <p>You get an answer, with the source highlighted on the page.</p>
+        <div class="buttons">
+          <label class="button strong" for="file">Choose a PDF</label>
+          <button class="button" id="sample">Try the sample</button>
+          <input type="file" id="file" accept="application/pdf,.pdf">
+        </div>
+        <p class="small">Or drop a file anywhere here. Up to 20 MB and 300 pages. Scanned pages cannot be read.</p>
+      </div>
+    </div>
+
+    <div class="pages" id="pages" tabindex="0" aria-label="Pages of the PDF" hidden></div>
+  </section>
+
+  <main class="paper">
+    <header>
+      <h2>PDF question answering</h2>
+      <details id="settings">
+        <summary>Search settings</summary>
+        <div class="panel">
+          <label for="passages">Passages to search <output id="passages-value">5</output></label>
+          <input type="range" id="passages" min="1" max="10" value="5">
+          <p>How many parts of the PDF are given to the language model.</p>
+          <label for="minimum">Minimum match <output id="minimum-value">0.40</output></label>
+          <input type="range" id="minimum" min="0" max="1" step="0.05" value="0.4">
+          <p>Weaker matches are ignored. If nothing reaches this, you are told the answer was not found.</p>
+        </div>
+      </details>
+    </header>
+
+    <div class="talk" id="talk" aria-live="polite">
+      <div class="start" id="start">
+        <ol>
+          <li><b>Open a PDF</b> such as a contract, a course outline or a manual.</li>
+          <li><b>Ask in your own words.</b> Each question is answered on its own, so include the details it needs.</li>
+          <li><b>Check the source.</b> Every answer shows the page and lines it came from.</li>
+        </ol>
+        <p class="small">The text of your PDF is saved in this app's Pinecone account, and the parts used for an answer are sent to Groq. Do not open private documents.</p>
+      </div>
+    </div>
+
+    <form id="ask">
+      <div id="ideas" class="ideas" hidden></div>
+      <div class="field">
+        <label for="question" class="unseen">Your question</label>
+        <textarea id="question" rows="1" maxlength="500" placeholder="Open a PDF first" disabled></textarea>
+        <button id="send" disabled>Ask</button>
+      </div>
+    </form>
+  </main>
+
+  <nav class="switch" aria-label="Switch between the PDF and your questions">
+    <button data-to="read">PDF</button>
+    <button data-to="ask">Questions</button>
+  </nav>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

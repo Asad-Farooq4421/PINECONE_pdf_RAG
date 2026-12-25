@@ -14,6 +14,7 @@ from backend.common import INDEX_NAME, AppError, get_embeddings, require_key, se
 
 UPSERT_BATCH = 100
 INDEX_WAIT_SECONDS = 30
+MAX_PAGES = 300
 
 logger = logging.getLogger(__name__)
 
@@ -67,24 +68,25 @@ def wait_until_searchable(index, namespace, expected):
     raise AppError("Pinecone is still saving this PDF. Wait a minute, then try again.")
 
 
-def process_and_index_pdf(pdf_file, index_name=INDEX_NAME, chunk_size=1000, chunk_overlap=50):
+def process_and_index_pdf(file_name, data, index_name=INDEX_NAME, chunk_size=800, chunk_overlap=50):
     """Store the PDF and return its namespace, page count and passage count."""
     api_key = require_key("PINECONE_API_KEY")
-    data = pdf_file.getvalue()
     pages = load_pages(data)
+    if len(pages) > MAX_PAGES:
+        raise AppError(f"This PDF has {len(pages)} pages. The limit is {MAX_PAGES}. Split it into smaller files.")
     passages = split_pages(pages, chunk_size, chunk_overlap)
     if not passages:
         raise AppError(
             "No text was found in this PDF. It may be a scan, and this app cannot read text from images."
         )
 
-    namespace = make_namespace(pdf_file.name, data, chunk_size, chunk_overlap)
+    namespace = make_namespace(file_name, data, chunk_size, chunk_overlap)
     vectors = get_embeddings().embed_documents([p["text"] for p in passages])
     records = [
         {
             "id": f"chunk-{i}",
             "values": vector,
-            "metadata": {**passage, "source_name": pdf_file.name},
+            "metadata": {**passage, "source_name": file_name},
         }
         for i, (passage, vector) in enumerate(zip(passages, vectors))
     ]

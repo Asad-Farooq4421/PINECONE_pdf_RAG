@@ -5,7 +5,7 @@ Answer questions about a PDF from its own text, and show where each answer came 
 
 ## Reading the PDF
 - **Text:** `PyPDFLoader` with `extraction_mode="layout"`, which tries to keep the spacing of the page. It returns one document per page.
-- **Passages:** `RecursiveCharacterTextSplitter`, 300 to 1,500 characters (1,000 by default) with a 50 character overlap.
+- **Passages:** `RecursiveCharacterTextSplitter`, 800 characters with a 50 character overlap.
 - **Embeddings:** `sentence-transformers/all-MiniLM-L6-v2`, 384 dimensions. Chosen because it is small, runs without a graphics card and has no API cost.
 
 ## Storing it in Pinecone
