@@ -1,32 +1,28 @@
-# Technical Report: Intermediate PDF RAG System Using Pinecone Vector DB
+# Technical report: PDF question answering with Pinecone
 
-## 1. Executive Summary & System Architecture
-- **Objective:** Design an un-hallucinated, traceable RAG system for PDF querying.
-- **Pipeline Architecture:** PDF Ingestion → Chunking → Dense Embeddings → Pinecone Vector Indexing → Cosine Similarity Retrieval → Strict Prompt Injection → Groq LLM Generation.
+## Goal
+Answer questions about a PDF from its own text, and show where each answer came from.
 
-## 2. Ingestion & Text Processing Strategy
-- **Extraction:** Utilized `PyPDFLoader` with `extraction_mode="layout"` to preserve document formatting and tabular text structures.
-- **Chunking:** Applied `RecursiveCharacterTextSplitter` with dynamic chunk size (500–1000 characters) and 50-character overlap to retain contextual continuity.
-- **Embedding Model:** Standardized on `sentence-transformers/all-MiniLM-L6-v2` generating 384-dimensional dense vectors.
-  - *Design Decision:* Selected for lightweight CPU inference speed, high semantic quality, and zero API cost compared to cloud embeddings.
+## Reading the PDF
+- **Text:** `PyPDFLoader` with `extraction_mode="layout"`, which tries to keep the spacing of the page. It returns one document per page.
+- **Passages:** `RecursiveCharacterTextSplitter`, 300 to 1,500 characters (1,000 by default) with a 50 character overlap.
+- **Embeddings:** `sentence-transformers/all-MiniLM-L6-v2`, 384 dimensions. Chosen because it is small, runs without a graphics card and has no API cost.
 
-## 3. Vector Database Integration (Pinecone)
-- **Index Configuration:** Created a serverless index using Cosine metric and 384 dimensions.
-- **Namespace Multi-Tenancy:** Isolated document indexes by assigning lowercased, formatted document names as unique Pinecone namespaces.
-- **Metadata Management:** Each vector stores chunk metadata containing `page`, `document_name`, and raw text excerpts for UI traceability.
+## Storing it in Pinecone
+- **Index:** serverless, cosine metric, 384 dimensions.
+- **Namespaces:** one per document and passage length. The name includes a hash of the file contents, so two files with similar names stay apart.
+- **Metadata:** each vector stores `text`, `page` (counted from 1) and `source_name`.
 
-## 4. Retrieval, Confidence Thresholding, & Guardrails
-- **Cosine Distance Retrieval:** Pulled Top-K chunks based on UI parameters.
-- **Confidence Scoring Filter:** Chunks with a score below the dynamic threshold (e.g., 0.40) are discarded prior to model execution.
-- **Hallucination Prevention:** Enforced zero temperature (`temperature=0.0`) on `llama-3.3-70b-versatile` combined with a strict system prompt instruction to output a standardized fallback string when context is absent.
+## Answering
+- The closest passages are fetched from the document's namespace only.
+- Passages below the minimum match (0.40 by default) are dropped. If none remain, the language model is not called.
+- The rest go to Groq (`openai/gpt-oss-120b`) at temperature 0, with an instruction to use only those passages and to say when the answer is missing. This lowers the risk of invented answers but does not remove it.
 
-## 5. Performance Analysis & Empirical Results
-- **Fact Retrieval:** Successfully resolved precise financial figures (e.g., Rs. 220,000 package price)[cite: 1].
-- **Tabular Data:** Accurately parsed valuation component tables[cite: 1].
-- **Negative Testing:** Out-of-bounds queries correctly returned the fallback message without hallucinating facts[cite: 1].
+## Problems found and fixed
+- **Page numbers one too high:** 1 was added both when storing and when displaying. It is now added once, when storing.
+- **Documents could mix:** namespaces came from the file name alone, so similar names or a new version of a file shared one. The name now includes a content hash.
+- **Text cut before the model saw it:** the full passage is now sent to the model.
+- **Retired model:** Groq shut down `llama-3.3-70b-versatile` for free and developer accounts on 16 August 2026, so the default model was changed.
 
-## 6. Challenges Faced & Mitigation Strategies
-- *Challenge:* Initial chunk truncation cut off key context sentences prior to prompt formatting.
-  - *Fix:* Separated full context injection strings from visual display excerpts.
-- *Challenge:* Duplicate vector namespaces from repeated uploads diluted search relevance.
-  - *Fix:* Enforced namespace isolation and layout-aware PDF extraction.
+## Not measured
+Answer accuracy and retrieval quality have not been tested on a labelled set of questions.

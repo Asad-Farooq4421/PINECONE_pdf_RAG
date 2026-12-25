@@ -1,10 +1,9 @@
-streamlit
+streamlit>=1.50
 pinecone
-langchain
 langchain-pinecone
 langchain-community
+langchain-text-splitters
 sentence-transformers
 pypdf
 groq
 python-dotenv
-torchvision

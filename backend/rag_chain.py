@@ -1,18 +1,20 @@
+"""Find the passages closest to a question and have Groq answer from them."""
 import os
+
 from groq import Groq
-from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_pinecone import PineconeVectorStore
 
-# Load the matching embedding model (384 dimensions)
-embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+from backend.common import INDEX_NAME, AppError, get_embeddings, require_key, service_error
 
-# System Prompt Enforcing Context Compliance Without Over-Strictness
-STRICT_SYSTEM_PROMPT = """
+DEFAULT_MODEL = "openai/gpt-oss-120b"
+NOT_AVAILABLE = "The answer is not available in the provided document."
+
+SYSTEM_PROMPT = """
 You are an expert precise RAG assistant. Answer the user question based ONLY on the provided context snippets below.
 Extract and state the facts directly and accurately from the context.
 
 If the context snippets do NOT contain the information needed to answer the question, state EXACTLY:
-"The answer is not available in the provided document."
+"{not_available}"
 
 Do not use outside knowledge, extrapolate, or make assumptions.
 
@@ -20,82 +22,82 @@ CONTEXT SNIPPETS:
 {context}
 """
 
-def generate_rag_response(
-    query: str, 
-    index_name: str, 
-    namespace: str, 
-    top_k: int = 3, 
-    threshold: float = 0.4
-) -> dict:
-    """
-    Performs cosine similarity search in Pinecone, filters results by confidence threshold,
-    and queries Groq LLM with strict context guardrails.
-    """
-    # 1. Access the Pinecone VectorStore
-    vectorstore = PineconeVectorStore(
-        index_name=index_name,
-        embedding=embeddings,
-        namespace=namespace
-    )
 
-    # 2. Retrieve top_k chunks alongside similarity scores
-    results_with_scores = vectorstore.similarity_search_with_score(query, k=top_k)
+def find_passages(query, index_name, namespace, top_k):
+    """Return the closest passages in this document's namespace, best match first."""
+    api_key = require_key("PINECONE_API_KEY")
+    embeddings = get_embeddings()
+    try:
+        store = PineconeVectorStore(
+            index_name=index_name,
+            embedding=embeddings,
+            namespace=namespace,
+            pinecone_api_key=api_key,
+        )
+        results = store.similarity_search_with_score(query, k=top_k)
+    except Exception as exc:
+        raise service_error("Pinecone", "PINECONE_API_KEY", exc) from exc
 
-    # 3. Filter retrieved chunks by the confidence score threshold
-    valid_chunks = [
-        (doc, score) for doc, score in results_with_scores if score >= threshold
+    # The stored page is already the real page number. Pinecone returns it as 3.0, not 3.
+    return [
+        {"text": doc.page_content, "page": int(doc.metadata["page"]), "score": float(score)}
+        for doc, score in results
     ]
 
-    # Return immediate fallback if no chunks meet the confidence score threshold
-    if not valid_chunks:
+
+def ask_groq(query, passages):
+    api_key = require_key("GROQ_API_KEY")
+    model = os.getenv("GROQ_MODEL", "").strip() or DEFAULT_MODEL
+    context = "\n".join(f"--- Excerpt (Page {p['page']}) ---\n{p['text']}\n" for p in passages)
+    # gpt-oss models think before answering, and that thinking counts towards the token limit.
+    options = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}
+    try:
+        completion = Groq(api_key=api_key).chat.completions.create(
+            model=model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT.format(not_available=NOT_AVAILABLE, context=context),
+                },
+                {"role": "user", "content": query},
+            ],
+            temperature=0.0,
+            max_completion_tokens=1024,
+            **options,
+        )
+    except Exception as exc:
+        raise service_error("Groq", "GROQ_API_KEY", exc) from exc
+
+    answer = (completion.choices[0].message.content or "").strip()
+    if not answer:
+        raise AppError("Groq sent back an empty answer. Try asking again.")
+    return answer
+
+
+def generate_rag_response(query, namespace, index_name=INDEX_NAME, top_k=5, threshold=0.4):
+    """
+    Answer a question from one document.
+
+    status is "answered", "not_in_document" (the model found no answer in the passages)
+    or "below_minimum" (no passage matched well enough, so the model was never asked).
+    """
+    found = find_passages(query, index_name, namespace, top_k)
+    best_score = max((p["score"] for p in found), default=None)
+    passages = [p for p in found if p["score"] >= threshold]
+
+    if not passages:
         return {
-            "answer": "The answer is not available in the provided document.",
-            "sources": []
+            "status": "below_minimum",
+            "answer": NOT_AVAILABLE,
+            "sources": [],
+            "best_score": best_score,
         }
 
-    # 4. Assemble FULL context block for LLM & build traceable source metadata for UI
-    context_str = ""
-    sources = []
-
-    for doc, score in valid_chunks:
-        raw_page = doc.metadata.get("page", 0)
-        display_page = raw_page + 1 if isinstance(raw_page, int) else raw_page
-        doc_name = doc.metadata.get("document_name", "Uploaded File")
-
-        # FIX 1: Pass the FULL un-truncated page content to Groq!
-        context_str += f"\n--- Excerpt (Page {display_page}) ---\n{doc.page_content}\n"
-        
-        # FIX 2: Only truncate text for the visual UI expander
-        sources.append({
-            "page": display_page,
-            "doc_name": doc_name,
-            "excerpt": doc.page_content[:200] + "...",
-            "score": round(float(score), 4)
-        })
-
-    # 5. Send payload to Groq API with zero-temperature guardrails
-    groq_api_key = os.getenv("GROQ_API_KEY")
-    groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-    
-    if not groq_api_key:
-        raise ValueError("GROQ_API_KEY is missing from environment variables.")
-
-    client = Groq(api_key=groq_api_key)
-    formatted_prompt = STRICT_SYSTEM_PROMPT.format(context=context_str)
-
-    completion = client.chat.completions.create(
-        model=groq_model,
-        messages=[
-            {"role": "system", "content": formatted_prompt},
-            {"role": "user", "content": query}
-        ],
-        temperature=0.0,  # Zero temperature stops hallucinations
-        max_tokens=300
-    )
-
-    answer_text = completion.choices[0].message.content.strip()
-
+    answer = ask_groq(query, passages)
+    missing = "answer is not available" in answer.lower()
     return {
-        "answer": answer_text,
-        "sources": sources
+        "status": "not_in_document" if missing else "answered",
+        "answer": answer,
+        "sources": passages,
+        "best_score": best_score,
     }

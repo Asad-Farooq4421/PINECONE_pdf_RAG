@@ -1,81 +1,110 @@
+"""Read a PDF, cut it into passages and store them in Pinecone."""
+import hashlib
+import logging
 import os
-import tempfile
 import re
+import tempfile
+import time
+
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.embeddings import HuggingFaceEmbeddings
 from pinecone import Pinecone, ServerlessSpec
 
-def process_and_index_pdf(pdf_file, index_name="pdf-rag-index", chunk_size=1000, chunk_overlap=50):
+from backend.common import INDEX_NAME, AppError, get_embeddings, require_key, service_error
+
+UPSERT_BATCH = 100
+INDEX_WAIT_SECONDS = 30
+
+logger = logging.getLogger(__name__)
+
+
+def make_namespace(file_name, data, chunk_size, chunk_overlap):
     """
-    Extracts text from an uploaded PDF, chunks it using layout-aware parsing,
-    and upserts dense 384d vector embeddings into a Pinecone namespace.
+    One namespace per document and passage size.
+
+    The file name alone is not enough: "a b.pdf" and "a_b.pdf" clean up to the same
+    text, and a new version of a file would mix with the old one. Hashing the
+    contents keeps them apart, and reading the same file twice reuses its namespace.
     """
-    # 1. SaveUploaded File to Temp Location for PyPDFLoader
+    readable = re.sub(r"[^a-z0-9]+", "-", file_name.lower()).strip("-")[:40]
+    digest = hashlib.sha256(data + f"|{chunk_size}|{chunk_overlap}".encode()).hexdigest()[:16]
+    return f"{readable}-{digest}"
+
+
+def load_pages(data):
+    """Return one LangChain document per PDF page."""
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-        tmp_file.write(pdf_file.read())
-        tmp_path = tmp_file.name
+        tmp_file.write(data)
+    try:
+        return PyPDFLoader(tmp_file.name, extraction_mode="layout").load()
+    except Exception as exc:
+        logger.exception("PDF failed to open")
+        raise AppError(
+            "This PDF could not be opened. It may be damaged or password protected. Try another copy."
+        ) from exc
+    finally:
+        os.remove(tmp_file.name)
+
+
+def split_pages(pages, chunk_size, chunk_overlap):
+    """Cut each page into passages. A passage never runs across two pages."""
+    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    return [
+        # PyPDFLoader counts pages from 0. This is the only place that adds 1.
+        {"text": chunk.page_content, "page": chunk.metadata["page"] + 1}
+        for chunk in splitter.split_documents(pages)
+    ]
+
+
+def wait_until_searchable(index, namespace, expected):
+    """Pinecone takes a moment before new vectors can be found."""
+    deadline = time.time() + INDEX_WAIT_SECONDS
+    while time.time() < deadline:
+        summary = index.describe_index_stats().namespaces.get(namespace)
+        if summary and summary.vector_count >= expected:
+            return
+        time.sleep(1)
+    raise AppError("Pinecone is still saving this PDF. Wait a minute, then try again.")
+
+
+def process_and_index_pdf(pdf_file, index_name=INDEX_NAME, chunk_size=1000, chunk_overlap=50):
+    """Store the PDF and return its namespace, page count and passage count."""
+    api_key = require_key("PINECONE_API_KEY")
+    data = pdf_file.getvalue()
+    pages = load_pages(data)
+    passages = split_pages(pages, chunk_size, chunk_overlap)
+    if not passages:
+        raise AppError(
+            "No text was found in this PDF. It may be a scan, and this app cannot read text from images."
+        )
+
+    namespace = make_namespace(pdf_file.name, data, chunk_size, chunk_overlap)
+    vectors = get_embeddings().embed_documents([p["text"] for p in passages])
+    records = [
+        {
+            "id": f"chunk-{i}",
+            "values": vector,
+            "metadata": {**passage, "source_name": pdf_file.name},
+        }
+        for i, (passage, vector) in enumerate(zip(passages, vectors))
+    ]
 
     try:
-        # 2. Extract Text with Layout Preservation
-        loader = PyPDFLoader(tmp_path, extraction_mode="layout")
-        docs = loader.load()
-
-        # Sanitize filename for namespace isolation
-        doc_name = getattr(pdf_file, "name", "document.pdf")
-        clean_namespace = re.sub(r'[^a-zA-Z0-9_-]', '_', doc_name).lower()
-
-        # Enrich chunk metadata
-        for doc in docs:
-            doc.metadata["source_name"] = doc_name
-
-        # 3. Recursive Character Chunking
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            length_function=len
-        )
-        chunks = text_splitter.split_documents(docs)
-
-        # 4. Generate Dense Embeddings
-        embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-        
-        # 5. Connect & Index into Pinecone
-        api_key = os.getenv("PINECONE_API_KEY")
         pc = Pinecone(api_key=api_key)
-
-        # Create Index if missing
-        existing_indexes = [idx.name for idx in pc.list_indexes()]
-        if index_name not in existing_indexes:
+        if index_name not in [idx.name for idx in pc.list_indexes()]:
             pc.create_index(
                 name=index_name,
                 dimension=384,
                 metric="cosine",
-                spec=ServerlessSpec(cloud="aws", region="us-east-1")
+                spec=ServerlessSpec(cloud="aws", region="us-east-1"),
             )
-
         index = pc.Index(index_name)
+        for start in range(0, len(records), UPSERT_BATCH):
+            index.upsert(vectors=records[start : start + UPSERT_BATCH], namespace=namespace)
+        wait_until_searchable(index, namespace, len(records))
+    except AppError:
+        raise
+    except Exception as exc:
+        raise service_error("Pinecone", "PINECONE_API_KEY", exc) from exc
 
-        # Batch Upsert Vectors
-        vectors_to_upsert = []
-        for i, chunk in enumerate(chunks):
-            vector_val = embeddings.embed_query(chunk.page_content)
-            vectors_to_upsert.append({
-                "id": f"{clean_namespace}_chunk_{i}",
-                "values": vector_val,
-                "metadata": {
-                    "text": chunk.page_content,
-                    "page": chunk.metadata.get("page", 0) + 1,
-                    "source_name": doc_name
-                }
-            })
-
-        # Upsert into isolated namespace
-        index.upsert(vectors=vectors_to_upsert, namespace=clean_namespace)
-
-        return clean_namespace, len(chunks)
-
-    finally:
-        # Clean up temporary file
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    return {"namespace": namespace, "pages": len(pages), "passages": len(passages)}
