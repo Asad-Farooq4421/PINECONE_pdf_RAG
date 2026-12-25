@@ -24,7 +24,7 @@
     <div class="drop" id="drop">
       <div>
         <h1>Ask a PDF a question</h1>
-        <p>You get an answer, with the source highlighted on the page.</p>
+        <p id="promise">It finds the lines that match and highlights them on the page.</p>
         <div class="buttons">
           <label class="button strong" for="file">Choose a PDF</label>
           <button class="button" id="sample">Try the sample</button>
@@ -40,7 +40,7 @@
   <main class="paper">
     <header>
       <h2>PDF question answering</h2>
-      <details id="settings">
+      <details id="settings" hidden>
         <summary>Search settings</summary>
         <div class="panel">
           <label for="passages">Passages to search <output id="passages-value">5</output></label>
@@ -58,9 +58,10 @@
         <ol>
           <li><b>Open a PDF</b> such as a contract, a course outline or a manual.</li>
           <li><b>Ask in your own words.</b> Each question is answered on its own, so include the details it needs.</li>
-          <li><b>Check the source.</b> Every answer shows the page and lines it came from.</li>
+          <li><b>Check the source.</b> Every result shows the page and lines it came from.</li>
         </ol>
-        <p class="small">The text of your PDF is saved in this app's Pinecone account, and the parts used for an answer are sent to Groq. Do not open private documents.</p>
+        <p class="small" id="about-browser">Everything happens in your browser, so your PDF is not uploaded. This version matches words and shows the original lines. The <a href="https://github.com/Asad-Farooq4421/PINECONE_pdf_RAG">full version</a> searches by meaning and writes an answer with a language model.</p>
+        <p class="small" id="about-server" hidden>The text of your PDF is saved in this app's Pinecone account, and the parts used for an answer are sent to Groq. Do not open private documents.</p>
       </div>
     </div>
 

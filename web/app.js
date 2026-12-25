@@ -1,12 +1,15 @@
 // Opens a PDF, sends questions to server.py and shows the answers.
 
-import { clearMarks, closePdf, mark, openPdf, zoomBy } from './viewer.js';
+import { prepare, search } from './search.js';
+import { clearMarks, closePdf, mark, openPdf, readPages, zoomBy } from './viewer.js';
 
 const $ = (id) => document.getElementById(id);
 const SAMPLE_QUESTIONS = ['How many books can I borrow?', 'What happens if I return a book late?', 'Can I drink coffee in the reading room?'];
 const MAX_FILE = 20_000_000;
 
 let namespace = null; // which document the server should search
+let inBrowser = null; // the prepared text, when there is no server or it has no keys
+let useServer = false;
 let opened = 0; // goes up each time a PDF is opened, so late replies about an old one are ignored
 
 // Text goes in as text, never as HTML, so nothing inside a PDF can run here
@@ -54,7 +57,7 @@ function ready(on) {
 
 async function open(file, isSample = false) {
   const mine = ++opened;
-  namespace = null;
+  namespace = inBrowser = null;
   ready(false);
   $('talk').replaceChildren();
   $('ideas').hidden = true;
@@ -75,6 +78,18 @@ async function open(file, isSample = false) {
       throw new Error('This PDF could not be opened. It may be damaged or password protected. Try another copy.');
     }
     if (mine !== opened) return;
+    if (!useServer) {
+      const prepared = prepare(await readPages());
+      if (mine !== opened) return;
+      if (!prepared.sections.length) throw new Error('No text was found in this PDF. It may be a scan, and this app cannot read text from images.');
+      inBrowser = prepared;
+      namespace = '';
+      status.replaceChildren(note('Ready. Ask a question and I will find the lines that match it.'));
+      ready(true);
+      if (isSample) showIdeas();
+      $('question').focus({ preventScroll: true });
+      return;
+    }
     status.replaceChildren(note('Reading the text. The first PDF takes longer, because the app downloads its text model', 'waiting'));
     const read = await call(`api/read?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
     if (mine !== opened) return;
@@ -149,7 +164,7 @@ addEventListener('drop', (e) => e.preventDefault());
 /* Asking */
 
 async function ask(question) {
-  if (!namespace || !question) return;
+  if (namespace === null || !question) return;
   const mine = opened;
   ready(false);
   $('ideas').hidden = true;
@@ -157,6 +172,12 @@ async function ask(question) {
   clearMarks();
   document.querySelectorAll('.sources [aria-pressed=true]').forEach((b) => b.setAttribute('aria-pressed', false));
   const body = turn(question);
+  if (inBrowser) {
+    showMatches(body, search(inBrowser, question));
+    ready(true);
+    $('question').focus({ preventScroll: true });
+    return;
+  }
   body.append(note('Looking through the PDF', 'waiting'));
   try {
     const result = await call('api/ask', {
@@ -184,26 +205,45 @@ function showAnswer(body, question, { status, answer, sources, best_score }) {
   const found = status === 'answered';
   body.replaceChildren(note(found ? answer : 'The answer was not found in this PDF.', 'answer'));
 
-  const buttons = sources.map((source) => {
-    const button = make('button', { type: 'button' }, make('b', { textContent: `Page ${source.page}` }), `${source.score.toFixed(2)} match`);
-    button.setAttribute('aria-pressed', false);
-    button.onclick = async () => {
-      document.querySelectorAll('.sources [aria-pressed=true]').forEach((b) => b.setAttribute('aria-pressed', false));
-      button.setAttribute('aria-pressed', true);
-      view('read');
-      // Wait for the PDF side to appear on phones before scrolling it
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-      await mark(source.page, source.text, `${found ? answer : ''} ${question}`);
-    };
-    return button;
-  });
-  body.append(
-    make('div', { className: 'sources' }, note(found ? 'Based on these parts of the PDF, best match first:' : 'The closest parts were:'), make('div', {}, ...buttons)),
-  );
+  const buttons = sources.map((s) => sourceButton(s.page, `${s.score.toFixed(2)} match`, s.text, `${found ? answer : ''} ${question}`));
+  body.append(sourceList(found ? 'Based on these parts of the PDF, best match first:' : 'The closest parts were:', buttons));
   if (found && buttons.length) {
     buttons[0].setAttribute('aria-pressed', true);
     mark(sources[0].page, sources[0].text, `${answer} ${question}`);
   }
+}
+
+/** Search in the browser: show the matching line word for word, not a written answer. */
+function showMatches(body, matches) {
+  if (!matches.length) {
+    body.replaceChildren(note('No lines in this PDF match your question. Try other words, such as the ones the document might use.', 'answer'));
+    return;
+  }
+  const [best] = matches;
+  const buttons = matches.map((m) => sourceButton(m.page, `${m.found} of ${m.asked} ${m.asked === 1 ? 'word' : 'words'}`, m.text, m.sentence));
+  body.replaceChildren(
+    note('The closest line in the PDF:', 'lead'),
+    make('blockquote', { textContent: best.sentence }),
+    sourceList('Where your words were found:', buttons),
+  );
+  buttons[0].setAttribute('aria-pressed', true);
+  mark(best.page, best.text, best.sentence);
+}
+
+const sourceList = (title, buttons) => make('div', { className: 'sources' }, note(title), make('div', {}, ...buttons));
+
+function sourceButton(page, detail, text, closestTo) {
+  const button = make('button', { type: 'button' }, make('b', { textContent: `Page ${page}` }), detail);
+  button.setAttribute('aria-pressed', false);
+  button.onclick = async () => {
+    document.querySelectorAll('.sources [aria-pressed=true]').forEach((b) => b.setAttribute('aria-pressed', false));
+    button.setAttribute('aria-pressed', true);
+    view('read');
+    // Wait for the PDF side to appear on phones before scrolling it
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    await mark(page, text, closestTo);
+  };
+  return button;
 }
 
 $('ask').onsubmit = (e) => {
@@ -223,8 +263,15 @@ document.addEventListener('click', (e) => $('settings').contains(e.target) || ($
 
 document.body.classList.add('empty');
 view('ask');
-call('api/status').then(({ missing_keys: missing }) => {
-  if (missing.length) {
-    start.prepend(note(`This app still needs ${missing.join(' and ')} in its .env file. Add ${missing.length > 1 ? 'them' : 'it'}, then restart the app.`, 'problem'));
-  }
-}).catch(() => {});
+// With a server that has both keys, answers are written by AI. Otherwise search runs here in the browser.
+$('drop').inert = true;
+call('api/status')
+  .then(({ missing_keys: missing }) => (useServer = Array.isArray(missing) && !missing.length))
+  .catch(() => {})
+  .finally(() => {
+    $('drop').inert = false;
+    $('settings').hidden = !useServer;
+    $('about-server').hidden = !useServer;
+    $('about-browser').hidden = useServer;
+    $('promise').textContent = useServer ? 'You get an answer, with the source highlighted on the page.' : 'It finds the lines that match and highlights them on the page.';
+  });

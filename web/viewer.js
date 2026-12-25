@@ -117,6 +117,13 @@ async function lettersOf(p) {
   return (p.letters = { items, text, from });
 }
 
+/** The raw text pieces of every page, for searching in the browser. */
+export async function readPages() {
+  const all = [];
+  for (const p of pages) all.push((await lettersOf(p)).items);
+  return all;
+}
+
 function find(text, wanted, near = 0) {
   const at = text.indexOf(wanted, near);
   return at < 0 ? text.indexOf(wanted) : at;

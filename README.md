@@ -2,14 +2,30 @@
 
 Open a PDF, ask a question in plain words, and get an answer with its source highlighted on the page.
 
-![A PDF on the left and a place to ask questions about it on the right](docs/screenshot.png)
+![A PDF with the matching lines highlighted, beside two questions and the lines that were found](docs/screenshot.png)
 
-- The PDF is on the left and your questions are on the right.
-- Every answer lists the pages it came from. Choose one to jump to it.
-- The passage is marked in light yellow, and the sentence closest to the answer in a stronger yellow.
-- A sample PDF is built in.
+The PDF is on the left and your questions are on the right. Choose a page under a result to jump to it. The matching passage is marked in light yellow, and the closest sentence in a stronger yellow.
 
-## Run it
+There are two versions of the same page:
+
+| | Quick version | Full version |
+| --- | --- | --- |
+| Keys needed | None | Pinecone and Groq |
+| How it searches | Matching words | Meaning, using embeddings |
+| What you get | The closest line, word for word | An answer written by a language model, with its sources |
+| Where your PDF goes | Nowhere, it stays in your browser | Its text goes to Pinecone and Groq |
+
+The page picks the full version by itself when both keys are set.
+
+## Try the quick version
+
+You only need Python. There is nothing to install.
+
+    python demo.py
+
+Then open http://127.0.0.1:8000 and press "Try the sample".
+
+## Run the full version
 
 You need Python 3.11 or newer, a [Pinecone](https://www.pinecone.io/) key and a [Groq](https://console.groq.com/) key. Both have free plans.
 
@@ -32,7 +48,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-## How it works
+## How the full version works
 
 1. `pypdf` reads the text of each page.
 2. The text is cut into passages of up to 800 characters with a 50 character overlap. A passage never crosses a page, so its page number is exact.
@@ -47,7 +63,8 @@ The model is `openai/gpt-oss-120b`. Set `GROQ_MODEL` in `.env` to use another on
 | File | What it does |
 | --- | --- |
 | `server.py` | The website's engine, built with FastAPI |
-| `web/` | The page itself. `viewer.js` draws the PDF and the highlights |
+| `web/` | The page itself. `viewer.js` draws the PDF and the highlights, and `search.js` is the quick version's search |
+| `demo.py` | Opens the quick version |
 | `backend/ingestion.py` | Reads, cuts and stores the PDF |
 | `backend/rag_chain.py` | Finds passages and asks Groq |
 | `backend/common.py` | Shared model, key checks and error messages |
@@ -58,6 +75,7 @@ PDFs are drawn with [PDF.js](https://mozilla.github.io/pdf.js/) by Mozilla (Apac
 ## Limits
 
 - Scanned PDFs are not supported. The PDF must contain real text.
+- The quick version matches words, so it can miss an answer that uses different ones.
 - The language model can still make mistakes. Check the answer against the passages.
 - Answer quality has not been measured on a test set.
 - PDF text is stored in your Pinecone account and stays there until you delete it. The passages used for an answer are sent to Groq.
